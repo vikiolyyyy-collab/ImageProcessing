@@ -6,6 +6,12 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "include/stb_image_write.h"
 
+void invert(unsigned char* image, int width, int height) {
+    for (int i = 0; i < width * height * 3; i++) {
+        image[i] = 255 - image[i];
+    }
+}
+
 int main() {
     int width, height, channels;
 
@@ -21,6 +27,8 @@ int main() {
     std::cout << "Width: " << width << std::endl;
     std::cout << "Height: " << height << std::endl;
 
+    invert(image, width, height);
+    
     int result = stbi_write_png(
         "result.png", width, height, 3, image, width * 3
     );
