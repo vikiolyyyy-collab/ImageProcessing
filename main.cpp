@@ -3,20 +3,30 @@
 #include <algorithm>
 #define STB_IMAGE_IMPLEMENTATION
 #include "include/stb_image.h"
-
+#include <thread>
+#include "blocking_queue.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "include/stb_image_write.h"
+#include <functional>
 
-void invert(unsigned char* image, int width, int height) {
-    for (int i = 0; i < width * height * 3; i++) {
-        image[i] = 255 - image[i];
+struct Task {
+    int startRow;
+    int endRow;
+};
+
+void invert(const unsigned char* image, unsigned char* result,
+            int width, Task task) {
+    for (int y = task.startRow; y < task.endRow; y++) {
+        for (int x = 0; x < width * 3; x++) {
+            int i = y * width * 3 + x;
+            result[i] = 255 - image[i];
+        }
     }
 }
 
-void blur(unsigned char* image, int width, int height, int radius) {
-    std::vector<unsigned char> result(width * height * 3);
-
-    for (int y = 0; y < height; y++) {
+void blur(const unsigned char* image, unsigned char* result,
+          int width, int height, int radius, Task task) {
+    for (int y = task.startRow; y < task.endRow; y++) {
         for (int x = 0; x < width; x++) {
             for (int c = 0; c < 3; c++) {
                 int sum = 0;
@@ -39,8 +49,32 @@ void blur(unsigned char* image, int width, int height, int radius) {
             }
         }
     }
+}
 
-    std::copy(result.begin(), result.end(), image);
+void producer(BlockingQueue<Task>& queue, int height) {
+    int blockSize = 32;
+
+    for (int y = 0; y < height; y += blockSize) {
+        queue.push({y, std::min(y + blockSize, height)});
+    }
+
+    queue.close();
+}
+
+void consumer(BlockingQueue<Task>& queue,
+              const unsigned char* image,
+              unsigned char* result,
+              int width, int height,
+              int mode, int radius) {
+    Task task;
+
+    while (queue.pop(task)) {
+        if (mode == 1) {
+            invert(image, result, width, task);
+        } else {
+            blur(image, result, width, height, radius, task);
+        }
+    }
 }
 
 int main() {
@@ -51,50 +85,78 @@ int main() {
     );
 
     if (image == nullptr) {
-        std::cout << "Error loading image" << std::endl;
+        std::cout << "Error loading image\n";
         return 1;
     }
 
-    std::cout << "Width: " << width << std::endl;
-    std::cout << "Height: " << height << std::endl;
+    std::cout << "Width: " << width << "\n";
+    std::cout << "Height: " << height << "\n";
 
-    int mode;
+    int mode, radius = 1, threadCount;
 
-std::cout << "1. Invert\n";
-std::cout << "2. Blur\n";
-std::cout << "Choose filter: ";
-std::cin >> mode;
+    std::cout << "1. Invert\n";
+    std::cout << "2. Blur\n";
+    std::cout << "Choose filter: ";
 
-if (mode == 1) {
-    invert(image, width, height);
-} else if (mode == 2) {
-    int radius;
-    std::cout << "Enter blur radius (1-20): ";
-
-    if (!(std::cin >> radius) || radius < 1 || radius > 20) {
+    if (!(std::cin >> mode) || (mode != 1 && mode != 2)) {
         stbi_image_free(image);
         return 1;
     }
 
-    blur(image, width, height, radius);
-} else {
-    std::cout << "Invalid mode\n";
-    stbi_image_free(image);
-    return 1;
-}
-    
-    int result = stbi_write_png(
-        "result.png", width, height, 3, image, width * 3
+    if (mode == 2) {
+        std::cout << "Enter blur radius (1-20): ";
+
+        if (!(std::cin >> radius) || radius < 1 || radius > 20) {
+            stbi_image_free(image);
+            return 1;
+        }
+    }
+
+    std::cout << "Enter number of threads (1-32): ";
+
+    if (!(std::cin >> threadCount) ||
+        threadCount < 1 || threadCount > 32) {
+        stbi_image_free(image);
+        return 1;
+    }
+
+    std::vector<unsigned char> result(
+        static_cast<size_t>(width) * height * 3
+    );
+
+    BlockingQueue<Task> queue;
+    std::vector<std::thread> workers;
+
+    for (int i = 0; i < threadCount; i++) {
+        workers.emplace_back(
+            consumer, std::ref(queue), image,
+            result.data(), width, height, mode, radius
+        );
+    }
+
+    std::thread producerThread(
+        producer, std::ref(queue), height
+    );
+
+    producerThread.join();
+
+    for (auto& worker : workers) {
+        worker.join();
+    }
+
+    int saved = stbi_write_png(
+        "result.png", width, height, 3,
+        result.data(), width * 3
     );
 
     stbi_image_free(image);
 
-    if (result == 0) {
-        std::cout << "Error saving image" << std::endl;
+    if (saved == 0) {
+        std::cout << "Error saving image\n";
         return 1;
     }
 
-    std::cout << "Image saved" << std::endl;
+    std::cout << "Image saved\n";
 
     return 0;
 }
