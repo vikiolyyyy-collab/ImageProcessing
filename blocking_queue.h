@@ -1,5 +1,6 @@
 #pragma once
 
+#include <utility>
 #include <queue>
 #include <mutex>
 #include <condition_variable>
@@ -17,7 +18,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mtx);
             if (closed) return;
-            tasks.push(task);
+            tasks.push(std::move(task));
         }
         cv.notify_one();
     }
@@ -32,7 +33,7 @@ public:
         if (tasks.empty())
             return false;
 
-        task = tasks.front();
+        task = std::move(tasks.front());
         tasks.pop();
 
         return true;

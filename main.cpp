@@ -8,10 +8,16 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "include/stb_image_write.h"
 #include <functional>
+#include <utility>
 
 struct Task {
     int startRow;
     int endRow;
+};
+
+struct Result {
+    int startRow;
+    std::vector<unsigned char> pixels;
 };
 
 void invert(const unsigned char* image, unsigned char* result,
@@ -19,7 +25,7 @@ void invert(const unsigned char* image, unsigned char* result,
     for (int y = task.startRow; y < task.endRow; y++) {
         for (int x = 0; x < width * 3; x++) {
             int i = y * width * 3 + x;
-            result[i] = 255 - image[i];
+            result[(y - task.startRow) * width * 3 + x] = 255 - image[i];
         }
     }
 }
@@ -45,7 +51,7 @@ void blur(const unsigned char* image, unsigned char* result,
                     }
                 }
 
-                result[(y * width + x) * 3 + c] = sum / count;
+                result[((y - task.startRow) * width + x) * 3 + c] = sum / count;
             }
         }
     }
@@ -62,18 +68,40 @@ void producer(BlockingQueue<Task>& queue, int height) {
 }
 
 void consumer(BlockingQueue<Task>& queue,
+              BlockingQueue<Result>& results,
               const unsigned char* image,
-              unsigned char* result,
               int width, int height,
               int mode, int radius) {
     Task task;
 
     while (queue.pop(task)) {
+        Result result;
+        result.startRow = task.startRow;
+        result.pixels.resize(
+            (task.endRow - task.startRow) * width * 3
+        );
+
         if (mode == 1) {
-            invert(image, result, width, task);
+            invert(image, result.pixels.data(), width, task);
         } else {
-            blur(image, result, width, height, radius, task);
+            blur(image, result.pixels.data(),
+                 width, height, radius, task);
         }
+
+        results.push(std::move(result));
+    }
+}
+
+void writer(BlockingQueue<Result>& results,
+            unsigned char* image, int width) {
+    Result result;
+
+    while (results.pop(result)) {
+        std::copy(
+            result.pixels.begin(),
+            result.pixels.end(),
+            image + result.startRow * width * 3
+        );
     }
 }
 
@@ -125,29 +153,37 @@ int main() {
     );
 
     BlockingQueue<Task> queue;
-    std::vector<std::thread> workers;
+BlockingQueue<Result> results;
 
-    for (int i = 0; i < threadCount; i++) {
-        workers.emplace_back(
-            consumer, std::ref(queue), image,
-            result.data(), width, height, mode, radius
-        );
-    }
+std::vector<std::thread> workers;
 
-    std::thread producerThread(
-        producer, std::ref(queue), height
+std::thread writerThread(
+    writer, std::ref(results), result.data(), width
+);
+
+for (int i = 0; i < threadCount; i++) {
+    workers.emplace_back(
+        consumer, std::ref(queue), std::ref(results),
+        image, width, height, mode, radius
     );
+}
 
-    producerThread.join();
+std::thread producerThread(
+    producer, std::ref(queue), height
+);
 
-    for (auto& worker : workers) {
-        worker.join();
-    }
+producerThread.join();
 
-    int saved = stbi_write_png(
-        "result.png", width, height, 3,
-        result.data(), width * 3
-    );
+for (auto& worker : workers) {
+    worker.join();
+}
+
+results.close();
+writerThread.join();
+int saved = stbi_write_png(
+    "result.png", width, height, 3,
+    result.data(), width * 3
+);
 
     stbi_image_free(image);
 
