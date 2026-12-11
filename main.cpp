@@ -1,14 +1,17 @@
 #include <iostream>
 #include <vector>
 #include <algorithm>
-#define STB_IMAGE_IMPLEMENTATION
-#include "include/stb_image.h"
 #include <thread>
-#include "blocking_queue.h"
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#include "include/stb_image_write.h"
 #include <functional>
 #include <utility>
+#include <chrono>
+#include "blocking_queue.h"
+
+#define STB_IMAGE_IMPLEMENTATION
+#include "include/stb_image.h"
+
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "include/stb_image_write.h"
 
 struct Task {
     int startRow;
@@ -152,38 +155,79 @@ int main() {
         static_cast<size_t>(width) * height * 3
     );
 
+    auto start = std::chrono::steady_clock::now();
+
     BlockingQueue<Task> queue;
-BlockingQueue<Result> results;
+    BlockingQueue<Result> results;
 
-std::vector<std::thread> workers;
+    std::vector<std::thread> workers;
 
-std::thread writerThread(
-    writer, std::ref(results), result.data(), width
-);
-
-for (int i = 0; i < threadCount; i++) {
-    workers.emplace_back(
-        consumer, std::ref(queue), std::ref(results),
-        image, width, height, mode, radius
+    std::thread writerThread(
+        writer, std::ref(results), result.data(), width
     );
-}
 
-std::thread producerThread(
-    producer, std::ref(queue), height
-);
+    for (int i = 0; i < threadCount; i++) {
+        workers.emplace_back(
+            consumer, std::ref(queue), std::ref(results),
+            image, width, height, mode, radius
+        );
+    }
 
-producerThread.join();
+    std::thread producerThread(
+        producer, std::ref(queue), height
+    );
 
-for (auto& worker : workers) {
-    worker.join();
-}
+    producerThread.join();
 
-results.close();
-writerThread.join();
-int saved = stbi_write_png(
-    "result.png", width, height, 3,
-    result.data(), width * 3
-);
+    for (auto& worker : workers) {
+        worker.join();
+    }
+
+    results.close();
+    writerThread.join();
+
+    auto end = std::chrono::steady_clock::now();
+
+    double parallelTime =
+        std::chrono::duration<double>(end - start).count();
+
+    std::vector<unsigned char> sequentialResult(
+        static_cast<size_t>(width) * height * 3
+    );
+
+    Task fullImage = {0, height};
+
+    auto seqStart = std::chrono::steady_clock::now();
+
+    if (mode == 1) {
+        invert(image, sequentialResult.data(), width, fullImage);
+    } else {
+        blur(image, sequentialResult.data(),
+             width, height, radius, fullImage);
+    }
+
+    auto seqEnd = std::chrono::steady_clock::now();
+
+    double sequentialTime =
+        std::chrono::duration<double>(seqEnd - seqStart).count();
+
+    std::cout << "\nTime with threads: " << parallelTime << " sec\n";
+    std::cout << "Time without threads: " << sequentialTime << " sec\n";
+
+    if (parallelTime > 0) {
+        std::cout << "Time ratio: " << sequentialTime / parallelTime << "x\n";
+    }
+
+    if (result == sequentialResult) {
+        std::cout << "Same results\n";
+    } else {
+        std::cout << "Different results\n";
+    }
+
+    int saved = stbi_write_png(
+        "result.png", width, height, 3,
+        result.data(), width * 3
+    );
 
     stbi_image_free(image);
 
