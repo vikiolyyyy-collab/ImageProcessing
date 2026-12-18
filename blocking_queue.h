@@ -1,9 +1,9 @@
 #pragma once
 
-#include <utility>
 #include <queue>
 #include <mutex>
 #include <condition_variable>
+#include <utility>
 
 template <typename T>
 class BlockingQueue {
@@ -25,17 +25,14 @@ public:
 
     bool pop(T& task) {
         std::unique_lock<std::mutex> lock(mtx);
-
         cv.wait(lock, [this] {
             return !tasks.empty() || closed;
         });
 
-        if (tasks.empty())
-            return false;
+        if (tasks.empty()) return false;
 
         task = std::move(tasks.front());
         tasks.pop();
-
         return true;
     }
 
